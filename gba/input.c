@@ -9,13 +9,16 @@
 //   Select  with R held: pick what R readies, the HUD showing it: missiles,
 //           super missiles, power bombs, grapple beam, X-ray scope, of those
 //           Samus has, round and round. The pick is kept for the next time
-//           R is held. Without R, Select does nothing. (In morph ball R
-//           readies power bombs whatever was picked, and Select does nothing.)
+//           R is held. Without R, Select hides the HUD (health, missiles
+//           and the rest, and the minimap), the gameplay filling the
+//           screen, or shows it again. (In morph ball R readies power
+//           bombs whatever was picked, and Select with R does nothing.)
 //           With power bombs readied, a beam held charged long enough fires
 //           its special attack, as on the SNES
 //   Start   pause
-// and Samus always runs (SNES B held). Elsewhere, menus and the pause
-// screen included, the buttons are the SNES's buttons of the same names.
+//   Left, Right  walk; tapped twice, run (SNES B held) until let go of
+// Elsewhere, menus and the pause screen included, the buttons are the
+// SNES's buttons of the same names.
 //
 // The game picks items with Select and Y; on the GBA, its item switching
 // (HandleSwitchingHudSelection) asks GbaWantedHudItem instead.
@@ -26,6 +29,7 @@
 #include "dev_tools.h"
 #include "gba_hw.h"
 #include "ida_types.h"
+#include "render.h"
 #if SM_SCENARIOS
 #include "scenarios.h"
 #endif
@@ -45,6 +49,35 @@ enum {
 static uint16_t keys;
 // What Select picked for R, or none, for missiles.
 static uint8_t r_item = kItemNone;
+
+// Running: Left or Right pressed twice, the second press at most
+// kDoubleTapFrames frames after the first, holds the SNES's run button
+// until that direction is let go of (through jumps and landings, as
+// holding B on the SNES does).
+enum { kDoubleTapFrames = 15 };
+static uint16_t run_key;     // the direction Samus runs while it's held, or 0
+static uint16_t tap_key;     // the direction last pressed, for a second tap, or 0
+static uint8_t tap_frames;   // the frames since tap_key was pressed
+
+// The double tap, once a frame of gameplay: whether Samus runs.
+static bool Running(uint16_t pressed) {
+  if (tap_frames < kDoubleTapFrames)
+    tap_frames++;
+  else
+    tap_key = 0;
+  uint16_t dir = pressed & (kKeyLeft | kKeyRight);
+  // (Both at once is no tap.)
+  if (dir == kKeyLeft || dir == kKeyRight) {
+    if (dir == tap_key) {
+      run_key = dir;
+      tap_key = 0;
+    } else {
+      tap_key = dir;
+      tap_frames = 0;
+    }
+  }
+  return run_key != 0;
+}
 
 static bool HasItem(int item) {
   switch (item) {
@@ -110,6 +143,10 @@ uint16_t Input_ReadJoypad(void) {
   keys = Scn_Keys(keys);
 #endif
   uint16_t pressed = keys & ~prev;
+  // A run ends when its direction is let go of, whatever the screen (so
+  // one held through the pause screen goes on after it).
+  if (!(keys & run_key))
+    run_key = 0;
   // The developer tools (dev_tools.c): turned on by L and R held with Start,
   // on the title or the file select; they may use up a frame's buttons.
   if ((pressed & kKeyStart) && (keys & (kKeyL | kKeyR)) == (kKeyL | kKeyR))
@@ -132,6 +169,7 @@ uint16_t Input_ReadJoypad(void) {
   // box has closed.
   bool message_box = gameplay && queued_message_box_index != 0;
   if (!gameplay || message_box) {
+    tap_key = 0;  // a tap counts only in gameplay
     if (keys & kKeyB) joy |= message_box ? kSnesB | kSnesX : kSnesB;
     if (keys & kKeySelect) joy |= kSnesSelect;
     if (keys & kKeyL) joy |= kSnesL;
@@ -156,25 +194,33 @@ uint16_t Input_ReadJoypad(void) {
   }
   // Only with R held, so the pick is what R is readying, not a state that
   // times out. Not while it's power bombs or the grapple beam holding Samus.
+  // Without R, Select hides the HUD, or shows it again.
+  if ((pressed & kKeySelect) && !(keys & kKeyR))
+    Render_SetHudHidden(!Render_HudHidden());
   if ((pressed & kKeySelect) && (keys & kKeyR) && !InMorphBall() &&
       samus_movement_type != kMovementType_16_Grappling)
     PickNextRItem();
   // The X-ray scope shines while the run button is held, with it selected:
-  // so it's held, with the scope selected, only while R readies the scope.
-  // Not while the game still has it selected but R readies something else
-  // (Select picked another, or R was let go of): the game switches items
-  // only once the scope is off, and with the run button held it would
-  // shine on, or come back on before the switch.
+  // so, with the scope selected, it's held only while R readies the scope,
+  // and otherwise only while Samus runs. Not while the game still has the
+  // scope selected but R readies something else (Select picked another, or
+  // R was let go of): the game switches items only once the scope is off,
+  // and with the run button held it would shine on, or come back on before
+  // the switch.
+  bool run = Running(pressed);
   bool xray = (keys & kKeyR) && r_item == kItemXray && !InMorphBall();
-  if (hud_item_index != kItemXray || xray)
+  if (hud_item_index == kItemXray ? xray : run)
     joy |= kSnesB;
   return joy;
 }
 
 #if SM_SCENARIOS
-// For scenarios.c, between scenarios: what R readies is missiles again.
+// For scenarios.c, between scenarios: what R readies is missiles again,
+// Samus walks, and the HUD shows.
 void Input_Reset(void) {
   r_item = kItemNone;
+  run_key = tap_key = 0;
+  Render_SetHudHidden(false);
 }
 #endif
 

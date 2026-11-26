@@ -3,6 +3,8 @@
 // and the SNES's 256x224 screen cropped to the GBA's 240x160.
 #pragma once
 
+#include <stdbool.h>
+
 void Render_Init(void);
 // After a frame of the game: runs the SNES's display of it (HDMA and the
 // game's IRQ handlers, which change registers partway down the screen),
@@ -16,3 +18,10 @@ int Render_PresentLines(void);
 // (which follows Samus): for sprites that stay put on the screen, as the
 // escape timer.
 int Render_GameplayYOffset(void);
+// Hides the HUD in gameplay, or shows it again (Select, in input.c): hidden,
+// the gameplay area is the whole screen. From the next Render_CaptureFrame.
+void Render_SetHudHidden(bool hidden);
+bool Render_HudHidden(void);
+// How many lines into the picture the next Render_Present may run, in
+// gameplay, and nothing show for it (main.c): the HUD's, unless hidden.
+int Render_MayRunOver(void);

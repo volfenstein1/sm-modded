@@ -44,25 +44,30 @@ def parse_logs(out):
     scenarios = []
     for path in sorted(glob.glob(os.path.join(out, 'raw', '*.log'))):
         cur = None
-        for line in open(path, errors='replace'):
-            m = re.match(r'\[(\d+)\] (.*)', line)
-            if not m:
-                continue
-            frame, text = int(m.group(1)), m.group(2)
-            if text.startswith('scenario: end '):
-                if cur:
-                    cur['end'] = frame
-                    scenarios.append(cur)
-                cur = None
-            elif text.startswith('scenario: ') and not re.match(r'scenario: (\d+ to run|all done)', text):
-                cur = {'name': text[10:], 'start': frame, 'log': path, 'vblanks': [],
-                       'game': [], 'end': frame}
-            elif text.startswith('scenario-at:') and cur:
-                cur['at'] = text[13:]
-            elif text.startswith('sm: 60 frames in ') and cur:
-                n = re.match(r'sm: 60 frames in (\d+) vblanks; cycles/frame: game (\d+), audio (\d+), render (\d+)', text)
-                cur['vblanks'].append(int(n.group(1)))
-                cur['game'].append((int(n.group(2)), int(n.group(3)), int(n.group(4))))
+        with open(path, errors='replace') as log:
+            for line in log:
+                m = re.match(r'\[(\d+)\] (.*)', line)
+                if not m:
+                    continue
+                frame, text = int(m.group(1)), m.group(2)
+                if text.startswith('scenario: failed '):
+                    if cur:
+                        cur['failure'] = text[len('scenario: failed '):]
+                    continue
+                if text.startswith(('scenario: end ', 'scenario: aborted ')):
+                    if cur:
+                        cur['end'] = frame
+                        scenarios.append(cur)
+                    cur = None
+                elif text.startswith('scenario: ') and not re.match(r'scenario: (\d+ to run|all done)', text):
+                    cur = {'name': text[10:], 'start': frame, 'log': path, 'vblanks': [],
+                           'game': [], 'end': frame}
+                elif text.startswith('scenario-at:') and cur:
+                    cur['at'] = text[13:]
+                elif text.startswith('sm: 60 frames in ') and cur:
+                    n = re.match(r'sm: 60 frames in (\d+) vblanks; cycles/frame: game (\d+), audio (\d+), render (\d+)', text)
+                    cur['vblanks'].append(int(n.group(1)))
+                    cur['game'].append((int(n.group(2)), int(n.group(3)), int(n.group(4))))
         if cur:
             cur['truncated'] = True
             scenarios.append(cur)
@@ -169,7 +174,9 @@ def main():
         line = f'{name:28} {len(fr):5d} '
         line += f'{100 * max(fr):7.1f} {100 * sum(fr) / len(fr):6.1f} ' if fr else f'{"-":>7} {"-":>6} '
         line += f'{min(fps):7.1f} {sum(fps) / len(fps):7.1f} {sum(gcyc) // len(gcyc):9d}' if fps else f'{"-":>7} {"-":>7} {"-":>9}'
-        if sc.get('truncated'):
+        if sc.get('failure'):
+            line += '  (FAILED: ' + sc['failure'] + ')'
+        elif sc.get('truncated'):
             line += '  (cut short)'
         if audio:
             line += '  ' + str(audio.get(name))
@@ -179,6 +186,8 @@ def main():
     squashed = [k for k, v in results.items() if v is None]
     if squashed:
         print(f'{len(squashed)} shots on squashed screens (not compared): see compare.txt')
+    if any(sc.get('failure') or sc.get('truncated') for sc in scenarios):
+        raise SystemExit(1)
 
 
 if __name__ == '__main__':

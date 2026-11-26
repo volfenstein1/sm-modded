@@ -119,7 +119,14 @@ static DisplaySegment segments[2][kMaxSegments];
 static DisplayFrame frames[2];
 static int back;
 
+// Whether the frame shows the HUD: a gameplay frame with one, and the player
+// hasn't hidden it (Render_SetHudHidden).
 static bool hud;
+// Whether the player hid the HUD, and whether this frame is a gameplay
+// frame with one hidden: then its gameplay area is the whole GBA screen
+// (y_offset includes kHudBlankLines for the same view), and the last
+// frame presented's, for main.c (Render_MayRunOver).
+static bool hide_hud, hud_hidden, presented_hud_hidden;
 // Outside gameplay (the title, menus, the pause screen), the SNES screen
 // squashed into the GBA's: 6 of each 8 lines (the SNES's 224 lines make
 // 168, less 4 at the top and bottom; see SetSquashLines). kSquashLine[g]
@@ -807,6 +814,18 @@ static uint8_t fill_runs[2][kFillRuns][2], new_runs[kFillRuns][2];
 static uint8_t num_fill_runs[2], num_new_runs, old_run;
 
 ROM_CODE static void ScrollRuns(uint32_t (*out)[4], int n, int s, int g) {
+  // Capture's run metadata describes the original HUD scroll values,
+  // not our projection. Read these rows directly, including the boundary.
+  if (hud_hidden && s < kHudLines) {
+    int top = n < kHudLines - s ? n : kHudLines - s;
+    ScrollStream(out, top, s, g);
+    out += top;
+    n -= top;
+    s += top;
+    g += top;
+    if (!n)
+      return;
+  }
   int count, varying;
   const uint8_t *starts = SnesHw_OfsRunStarts(&count, &varying);
   // (Only BG2's and BG3's, that differ with HDMA in the game.)
@@ -1008,31 +1027,53 @@ static bool SameSegment(const DisplaySegment *a, const DisplaySegment *b) {
 }
 
 ROM_CODE int Render_GameplayYOffset(void) {
-  return hud ? y_offset : 0;
+  return hud ? y_offset : hud_hidden ? y_offset - kHudBlankLines : 0;
+}
+
+ROM_CODE void Render_SetHudHidden(bool hidden) {
+  hide_hud = hidden;
+}
+
+ROM_CODE bool Render_HudHidden(void) {
+  return hide_hud;
+}
+
+ROM_CODE int Render_MayRunOver(void) {
+  // Lines before where a late present is at show the last frame's
+  // registers: nothing to see in the HUD's, which don't scroll, but the
+  // gameplay area's when it's hidden.
+  return hud_hidden || presented_hud_hidden ? 0 : kGbaHudLines;
 }
 
 ROM_CODE static void UpdateYOffset(void) {
   int target;
-  if (hud) {
+  // Keep camera tracking in gameplay coordinates in both HUD modes.
+  int base = hud_hidden ? kHudBlankLines : 0;
+  int y = y_offset - base;
+  if (hud || hud_hidden) {
     // Samus in the middle of the gameplay area, as far as it goes: by her
     // feet, standing's 21 lines below her middle (which moves as she
     // crouches or curls up), and only once she's 12 lines from where she
-    // would be (not as she ducks, or walks over a bump).
+    // would be (not as she ducks, or walks over a bump). (The gameplay
+    // area's under the HUD, whether or not it's hidden.)
     int feet = (int16_t)(samus_y_pos + samus_y_radius - layer1_y_pos);
-    int middle = kHudLines + (kGbaLines - kGbaHudLines) / 2 + y_offset;
+    int middle = kHudLines + (kGbaLines - kGbaHudLines) / 2 + y;
     int away = feet - 21 - middle;
-    target = y_offset + (away > 12 ? away - 12 : away < -12 ? away + 12 : 0);
+    target = y + (away > 12 ? away - 12 : away < -12 ? away + 12 : 0);
     // Ceres's escape, in Ridley's room: its message (TIME BOMB SET!) is on
     // the SNES's lines 64-87, out of sight under the HUD as Samus stands on
     // the floor. In sight, but for her feet.
     if (ceres_status == 2 && room_ptr == 0xe0b5 && target > kCeresMessageYOffset)
       target = kCeresMessageYOffset;
-    target = target < 0 ? 0 : target > kMaxYOffset ? kMaxYOffset : target;
+    // HUD visibility does not constrain the camera. Hidden HUD scanlines
+    // get a render-only room projection after the SNES capture.
+    int minimum = 0;
+    target = target < minimum ? minimum : target > kMaxYOffset ? kMaxYOffset : target;
   } else {
     target = kMaxYOffset / 2;
   }
-  int d = target - y_offset;
-  y_offset += d > 4 ? 4 : d < -4 ? -4 : d;
+  int d = target - y;
+  y_offset = base + y + (d > 4 ? 4 : d < -4 ? -4 : d);
 }
 
 // The 16 low bits of |x| as 32, each twice (a mask of tile rows as one of
@@ -1645,6 +1686,14 @@ ROM_CODE static int Bg3Kind(const PpuRegs *r, int s, int s0, int s1) {
 ROM_CODE static void FindBlast(void) {
   static int kind_age;
   static uint8_t kind;
+  static int previous_top = -1, previous_bottom = -1;
+  int top = SnesLine(hud ? kGbaHudLines : 0);
+  int bottom = SnesLine(kGbaLines - 1);
+  if (top != previous_top || bottom != previous_bottom) {
+    kind_age = 0;
+    previous_top = top;
+    previous_bottom = bottom;
+  }
   if (text_line >= 0 && !frame_mode7 && PowerBombRegs(LINE_REGS(text_line))) {
     if (kind_age-- <= 0) {
       kind = Bg3Kind(LINE_REGS(text_line), text_line, SnesLine(hud ? kGbaHudLines : 0),
@@ -1660,7 +1709,39 @@ ROM_CODE static void FindBlast(void) {
   }
 }
 
+// The SNES capture caches these arrays. Restore exactly what it produced
+// before capturing again; the projected rows belong only to this renderer.
+static uint8_t hud_states[32];
+static uint32_t hud_offsets[32];
+static bool hud_projected;
+
+ROM_CODE static void RestoreHudProjection(void) {
+  if (!hud_projected)
+    return;
+  for (int s = 0; s < kHudLines; s++) {
+    line_state[s] = hud_states[s];
+    line_ofs[s][2] = hud_offsets[s];
+  }
+  hud_projected = false;
+}
+
+ROM_CODE static void ProjectRoomAboveHud(void) {
+  for (int s = 0; s < kHudLines; s++) {
+    hud_states[s] = line_state[s];
+    hud_offsets[s] = line_ofs[s][2];
+    line_state[s] = line_state[kHudLines];
+    line_ofs[s][2] = line_ofs[kHudLines][2];
+    // X-ray can reuse the HUD map as its black subscreen. Its top four
+    // tile rows contain HUD glyphs, not room effects; sample below them.
+    const PpuRegs *room = LINE_REGS(kHudLines);
+    if (room->bgsc[2] == 0x5a && !(room->tm & 4))
+      line_ofs[s][2] += kHudLines << 16;
+  }
+  hud_projected = true;
+}
+
 void Render_CaptureFrame(void) {
+  RestoreHudProjection();
   SnesHw_RunDisplay(line_states, line_state, line_wh, line_ofs);
   // (The palette's line, as it was last frame: see FixedMath.)
   SnesHw_HdmaColdata(line_states, line_state, SnesLine(kGbaLines / 2));
@@ -1675,10 +1756,18 @@ void Render_CaptureFrame(void) {
   // rooms with fog, BG3 alone again, the room on the sub screen, and
   // color math, unlike the HUD's).
   const PpuRegs *top = LINE_REGS(8), *below = LINE_REGS(kHudLines + 8);
-  hud = !squash && top->tm == 4 &&
+  bool has_hud = !squash && top->tm == 4 &&
         (below->tm != 4 || below->cgadsub != top->cgadsub || below->bgsc[2] != top->bgsc[2] ||
          HOFS(kHudLines + 8, 2) != HOFS(8, 2) || VOFS(kHudLines + 8, 2) != VOFS(8, 2));
+  bool was_hidden = hud_hidden;
+  hud = has_hud && !hide_hud;
+  hud_hidden = has_hud && hide_hud;
+  // Normalize on every transition, including menus and frames without a
+  // HUD during doors, so returning to gameplay cannot accumulate an offset.
+  y_offset += (hud_hidden - was_hidden) * kHudBlankLines;
   UpdateYOffset();
+  if (hud_hidden)
+    ProjectRoomAboveHud();
 
   // The BG3 maps the lines use (in slots), whether any line is Mode 7's,
   // and a line of text (not Mode 7), the middle one if it can be. A state
@@ -1897,7 +1986,10 @@ ROM_CODE static void UpdatePalette(const PpuRegs *r, const PpuRegs *m, bool bg3_
   if (b != conv.brightness || bg3_palettes != conv.bg3_palettes || math != conv.fixed_math ||
       subtracted != conv.subtract_palettes || changed > 16)
     blocks = game_changed = ~0u;
-  if (subtracted_frames)
+  // A previous frame may have patched BG3's palette for a solid tint.
+  // Removing/changing that tint must restore the base colors even when
+  // the game's CGRAM did not change (e.g. toggling the HUD during X-ray).
+  if (subtracted_frames || tint != patches_tint)
     blocks |= 0xf;
   if (!blocks && tint == patches_tint)
     return;
@@ -2685,6 +2777,7 @@ ROM_CODE static void ShowBeam(int brightness) {
 }
 
 void Render_Present(void) {
+  presented_hud_hidden = hud_hidden;
   bool mode7 = frame_mode7, text = text_line >= 0;
   // The registers of a line with a tiled background mode, if any, for
   // where their tiles and maps are.

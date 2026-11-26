@@ -31,7 +31,8 @@
 //              most 1500 times round, for a fight that never gets there.
 //   `N         Samus keeps N pixels to the left of the first enemy (at most 12
 //              off: put there, a player's footwork, for a fight where he must stay
-//              in reach), until `0
+//              in reach), until `0. Optional `N,DY also holds her height
+//              relative to the enemy (signed DY), for repeatable aimed shots.
 //   >X,Y       Samus to that place (pixels)
 //   <DX,DY     Samus DX pixels from the first enemy (on the room's centre side of it) and
 //              DY below its centre (-DY above), turned toward it: for a boss that moves
@@ -78,6 +79,7 @@
 #include "gba_hw.h"
 #include "ida_types.h"
 #include "input.h"
+#include "render.h"
 #include "sm_rtl.h"
 #include "variables.h"
 
@@ -365,8 +367,25 @@ static const Scenario kScenarios[] = {
   COMBO(2, "ice"),
   COMBO(4, "spazer"),
   COMBO(8, "plasma"),
+  // Full-screen HDMA with the HUD hidden, including a toggle during the blast.
+  {"power-bomb-no-hud", kRoom, BEAMS(0),
+   kFace "SELECT*2 -*2 " kMorph
+   "R*10 @ R+B*2 -*10 @ -*20 @ SELECT*2 -*2 @ SELECT*2 -*30 @ -*40 @ -*60 @"},
   {"power-bomb", kRoom, BEAMS(0),
    kFace kMorph "R*10 @ R+B*2 -*10 @ -*20 @ -*30 @ -*40 @ -*60 @"},
+  {"xray-no-hud", kRoom, BEAMS(0),
+   kFace kSelectXray "SELECT*2 -*2 R*30 @ R+UP*60 @ -*10 SELECT*2 -*10 @ "
+   "R*30 @ -*10 SELECT*2 -*10 R*30 @ -*30 @"},
+  // Dense shots cross the old HUD boundary and palette/cache transitions.
+  {"hud-xray-statue", 0, 0, 0, BEAMS(0),
+   "#8b9e " kFace kSelectXray
+   "R*30 (R+UP*1 @)x32 (R+DOWN*1 @)x32 -*1 @ -*8 @ -*16 @"},
+  {"hud-xray", kRoom, BEAMS(0),
+   kFace kSelectXray "R*30 (R+UP*1 @)x32 (R+DOWN*1 @)x32 -*1 @ -*8 @ -*16 @"},
+  {"hud-power-bomb", kRoom, BEAMS(0),
+   kFace kMorph "R*10 R+B*2 (-*1 @)x160"},
+  {"hud-save-room", 1, 0, 0, BEAMS(0),
+   "-*60 @ A*1 (A*1 @)x24 (-*1 @)x48 START*2 -*90 @ START*2 -*90 @"},
   {"xray", kRoom, BEAMS(0),
    kFace kSelectXray "R*30 @ R*60 @ -*30 @"},
   {"grapple", 4, 17, 0, BEAMS(0),
@@ -375,13 +394,13 @@ static const Scenario kScenarios[] = {
    kFace "A+LEFT*30 @ A*30 @ A*30 @ -*60 @"},
   {"space-jump", kRoom, BEAMS(0),
    kFace "A+LEFT*30 -*4 (A*4 -*6)x12 @ A+RIGHT*30 @ -*60 @"},
-  // Running right from the Wrecked Ship's debug station 16 (CA08), on 60
-  // blocks of flat floor: the speed booster builds up in about 3 seconds.
-  // Then a shinespark: crouch at speed, jump, aim.
+  // Running right (Right tapped twice) from the Wrecked Ship's debug station 16
+  // (CA08), on 60 blocks of flat floor: the speed booster builds up in about 3
+  // seconds. Then a shinespark: crouch at speed, jump, aim.
   {"speed-booster", 3, 16, 0, BEAMS(0),
-   "-*30 @ RIGHT*60 @ RIGHT*60 @ RIGHT*60 @ RIGHT*60 @ RIGHT*40 @ -*30 @"},
+   "-*30 @ RIGHT*2 -*2 RIGHT*60 @ RIGHT*60 @ RIGHT*60 @ RIGHT*60 @ RIGHT*40 @ -*30 @"},
   {"shinespark", 3, 16, 0, BEAMS(0),
-   "-*30 RIGHT*140 @ DOWN*4 -*20 @ A*4 -*4 RIGHT*3 -*10 @ -*20 @ -*20 @ -*40 @ -*60 @"},
+   "-*30 RIGHT*2 -*2 RIGHT*140 @ DOWN*4 -*20 @ A*4 -*4 RIGHT*3 -*10 @ -*20 @ -*20 @ -*40 @ -*60 @"},
   // ---- Norfair's lava and acid, in the rooms of its debug stations.
   {"lava-aab5", 2, 0, 0, -1, kLavaScript},
   {"lava-b0dd", 2, 1, 0, -1, kLavaScript},
@@ -394,10 +413,10 @@ static const Scenario kScenarios[] = {
   {"lava-b283", 2, 21, 0, -1, kLavaScript},
   {"lava-b283-2", 2, 22, 0, -1, kLavaScript},
   // The landing site in rain (it rains until Samus has power bombs: the P), from its door at
-  // the west, running east out of the room, and back.
+  // the west, running east out of the room, and back (each way Right or Left tapped twice).
   {"cb-rain", 0, 0, 0, -1,
-   "P #896a -*30 @ RIGHT*150 @ RIGHT*150 @ RIGHT*150 @ RIGHT*150 @ RIGHT*150 @ RIGHT*150 @ "
-   "LEFT*400 @ -*50 @"},
+   "P #896a -*30 @ RIGHT*2 -*2 RIGHT*150 @ RIGHT*150 @ RIGHT*150 @ RIGHT*150 @ RIGHT*150 @ RIGHT*150 @ "
+   "LEFT*2 -*2 LEFT*400 @ -*50 @"},
   // At the ship, as the debug station leaves her: along the landing site's floor.
   {"cb-landing", 0, 16, 0, -1,
    "-*30 @ RIGHT*100 @ RIGHT*100 @ RIGHT*100 @ LEFT*300 @ LEFT*100 @ -*10 @"},
@@ -603,19 +622,23 @@ static const Scenario kScenarios[] = {
   // by the boss's own state (the ( )W and ( )V loops), a shot every few frames to catch a layer or
   // a sprite that goes missing for a second. A shot holds smrun's frames, so these need more
   // than its default budget (tools/scenarios.sh's FRAMES: about 4 frames a shot).
-  // Crocomire: Samus walks to him (he wakes at 224 pixels) and jumps at his mouth with super
-  // missiles, kept 100 pixels from him (a player's footwork); pushed back along the floor to the
-  // spikes (x 1480), over them (they crumble) and off the bridge (x 1600: his variable A is
-  // 2 on) into the lava, he melts (A to 58) and his skeleton runs off to the left (x 500), then
-  // Samus walks left after it (the bones fall; the death sets the boss bit) and out of the room
-  // by its door (to the save room).
-  {"boss-crocomire-full", 2, 0, 1, -1, "-*30 @ RIGHT*50 -*60 RIGHT*60 " kSelectSupers "`100 (A+R*20 (A+R+B*2 A+R*4)x5 -*40 @)Wf7a,1480 (@ A+R*4 @ A+R*4 @ A+R*4 @ A+R*4 @ A+R*4 (@ A+R+B*2 A+R*4)x5 (@ -*4)x10)Wfa8,2 `0 (@ -*3)Wfa8,58 (@ -*3)Vf7a,500 (@ LEFT*3)Wd82a,2 (@ -*3)x40 (@ LEFT*3)x20 -*30 @ #93de -*30 @ (@ -*3)x20 -*60 @"},
+  // Crocomire: hold a firing position at mouth height, use real supers
+  // until he falls, then wait for the melt/skeleton and the defeat flag.
+  {"boss-crocomire-full", 2, 0, 1, -1,
+   "-*30 RIGHT*50 -*60 RIGHT*60 " kSelectSupers
+   "`100,-40 (RIGHT*2 R+B*2 R*14 @)Wfa8,2 `0 "
+   "(-*8 @)Wfa8,58 (-*8 @)Vf7a,500 (LEFT*8 @)Wd82a,2 "
+   "-*30 @ #93de -*30 @"},
   // Power bombs in the morph ball in front of him.
   {"boss-crocomire-bombs", 2, 0, 1, -1, "-*30 @ RIGHT*50 -*60 RIGHT*60 -*60 " kSelectPowerBombs kMorph "R*10 @ R+B*2 (@ -*3)x60 -*100 (@ -*3)x20 R+B*2 (@ -*3)x60 (@ -*10)x20"},
-  // The Golden Torizo: she walks to him (he wakes), super missiles (he catches them), then
-  // charged shots, each way, until he dies and goes (his enemy slot's pointer is 0), and the
-  // room's other door.
-  {"boss-golden-torizo-full", 2, 22, 0, -1, "-*30 @ (@ RIGHT*4)Waf6,330 (@ -*4)x25 " kSelectSupers " (LEFT*4 @ R+B*3 (@ -*4)x6 RIGHT*4 @ R+B*3 (@ -*4)x6)x8 (LEFT*4 (@ B*4)x16 (@ -*4)x2 RIGHT*4 (@ B*4)x16 (@ -*4)x2)Vf8c,0 (@ -*4)Vf78,0 (@ -*4)x30 (@ RIGHT*4)x40 -*20 #9882 -*30 @ (@ -*4)x20 -*60 @"},
+  // Golden Torizo wakes only with Samus at x>368, y>320 (Torizo_Func_9).
+  // Enter that region before aligning shots. Supers exercise his catch;
+  // charged beams do the damage. Wait for health zero and slot removal.
+  {"boss-golden-torizo-full", 2, 22, 0, -1,
+   "-*30 (RIGHT*4)Waf6,400 (-*4)Wafa,321 -*180 " kSelectSupers
+   "`100,8 (RIGHT*2 R+B*3 -*30 @)x8 "
+   "(RIGHT*2 B*90 -*12 @)Vf8c,0 `0 (-*8 @)Vf78,0 "
+   "-*60 @ #9882 -*30 @"},
   {"pause-crateria", 0, 16, 0, -1, kPauseScript},
 };
 enum { kScenarioCount = sizeof(kScenarios) / sizeof(kScenarios[0]) };
@@ -641,7 +664,8 @@ static int shot_count;
 // The script's place.
 static const char *script;
 static struct { const char *start; int left; } loops[4];
-static int follow;
+static int follow, follow_y;
+static bool follow_height, scenario_failed;
 static int loop_depth;
 static uint16_t held_keys;
 static int held_left;
@@ -946,7 +970,15 @@ static bool NextWord(void) {
       script++;
       n = Number(&script);
       uint16_t v = *(uint16_t *)(g_ram + off);
-      if (++loops[d].left < 1500 && (kind == 'W' ? v < n : v > n))
+      bool waiting = kind == 'W' ? v < n : v > n;
+      if (waiting && ++loops[d].left >= 1500) {
+        printf("scenario: failed %s: loop %c%04x,%d timed out at %u\n",
+               Current()->name, kind, off, n, v);
+        scenario_failed = true;
+        shot_pending = false;
+        return false;
+      }
+      if (waiting)
         script = loops[d].start;
       else
         loop_depth--;
@@ -956,6 +988,13 @@ static bool NextWord(void) {
       // ^N: Samus keeps N pixels from the first enemy (a player's footwork), 0 for not.
       script++;
       follow = Number(&script);
+      follow_height = *script == ',';
+      if (follow_height) {
+        script++;
+        bool above = *script == '-';
+        script += above;
+        follow_y = Number(&script) * (above ? -1 : 1);
+      }
       continue;
     }
     held_keys = 0;
@@ -982,6 +1021,7 @@ static void Start(void) {
   shot_count = 0;
   shot_pending = false;
   follow = 0;
+  follow_height = scenario_failed = false;
   phase = kScript;
   door_pending = door_waiting = mortal = hurt = false;
   phase_frames = 0;
@@ -990,7 +1030,7 @@ static void Start(void) {
 }
 
 static void Finish(void) {
-  printf("scenario: end %s\n", Current()->name);
+  printf("scenario: %s %s\n", scenario_failed ? "aborted" : "end", Current()->name);
   if (++current == order_count) {
     phase = kFinished;
     printf("scenario: all done\n");
@@ -1087,6 +1127,11 @@ uint16_t Scn_Keys(uint16_t real) {
 }
 
 void Scn_BeforeFrame(void) {
+#if SM_HUD_TEST_MODE >= 0
+  // Runs identical game inputs under different presentation policies.
+  Render_SetHudHidden(SM_HUD_TEST_MODE == 1 ||
+                      (SM_HUD_TEST_MODE == 2 && phase == kScript && (phase_frames / 16 & 1)));
+#endif
   if (reset_pending) {
     // As the game's own reset: main.c goes on from there.
     reset_pending = false;
@@ -1098,6 +1143,10 @@ void Scn_BeforeFrame(void) {
     if (samus_x_pos - want > 12 || want - samus_x_pos > 12) {
       samus_x_pos = samus_prev_x_pos = want;
       samus_x_subpos = 0;
+    }
+    if (follow_height) {
+      samus_y_pos = samus_prev_y_pos = enemy_data[0].y_pos + follow_y;
+      samus_y_subpos = samus_y_speed = samus_y_subspeed = 0;
     }
   }
   if (phase == kScript && phase_frames % 30 == 0) {

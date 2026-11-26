@@ -143,7 +143,12 @@ if(SM_ROOM_TOUR)
 endif()
 set(SM_SCENARIO_ONLY "" CACHE STRING "With SM_SCENARIOS: only these scenarios, by name, comma-separated (a trailing * for a prefix)")
 option(SM_SCENARIOS "For testing (tools/scenarios.sh): play scenarios of weapons and bosses without a player" OFF)
+set(SM_HUD_TEST_MODE "-1" CACHE STRING "Scenario HUD policy: -1 script, 0 visible, 1 hidden, 2 toggle every 16 frames")
+if(NOT SM_HUD_TEST_MODE MATCHES "^(-1|0|1|2)$")
+    message(FATAL_ERROR "SM_HUD_TEST_MODE must be -1, 0, 1 or 2")
+endif()
 if(SM_SCENARIOS)
+    target_compile_definitions(sm_gba PRIVATE SM_HUD_TEST_MODE=${SM_HUD_TEST_MODE})
     target_compile_definitions(sm_gba PRIVATE SM_SCENARIOS=1)
     target_sources(sm_gba PRIVATE scenarios.c)
     if(SM_SCENARIO_ONLY)
@@ -192,6 +197,9 @@ if(SM_ROM_FILE)
                 ${CMAKE_SOURCE_DIR}/tools/make_cartridge.py
                 ${CMAKE_SOURCE_DIR}/tools/squash_font.py
         COMMENT "Creating sm.gba from ${SM_ROM_FILE}"
+        # Quote the arguments for the shell: the ROM's name may have
+        # parentheses in it, as "Super Metroid (Japan, USA) (En,Ja).zip".
+        VERBATIM
     )
     add_custom_target(cartridge ALL DEPENDS ${CMAKE_BINARY_DIR}/sm.gba)
 endif()

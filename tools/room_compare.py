@@ -9,7 +9,7 @@
 # For each room, OUT_DIR (default DIR) gets cmp<room>.png: the GBA's
 # picture, the SNES's cropped as the GBA's is (gba/render.iwram.c's
 # SnesLine), and where they differ, in red. Needs Pillow and NumPy.
-import glob, os, subprocess, sys
+import glob, gzip, os, subprocess, sys
 
 import numpy as np
 from PIL import Image
@@ -30,7 +30,11 @@ def syms(path):
 
 def read_var(prefix, addr, size):
     region = {2: ('ewram', 0x3ffff), 3: ('iwram', 0x7fff)}[addr >> 24]
-    data = open(f'{prefix}.{region[0]}', 'rb').read()
+    with open(f'{prefix}.{region[0]}', 'rb') as f:
+        data = f.read()
+    # Large scenario runs may compress dumps in place, retaining filenames.
+    if data[:2] == b'\x1f\x8b':
+        data = gzip.decompress(data)
     return int.from_bytes(data[addr & region[1]:(addr & region[1]) + size], 'little', signed=True)
 
 

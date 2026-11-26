@@ -29,12 +29,13 @@ static uint8_t ewram[0x40000], iwram[0x8000];
 static void load(const char* prefix, const char* ext, uint8_t* buf, size_t size) {
     char path[512];
     snprintf(path, sizeof path, "%s.%s", prefix, ext);
-    FILE* f = fopen(path, "rb");
-    if (!f || fread(buf, 1, size, f) != size) {
+    // gzopen transparently reads raw and gzip-compressed dumps.
+    gzFile f = gzopen(path, "rb");
+    if (!f || gzread(f, buf, (unsigned)size) != (int)size) {
         fprintf(stderr, "can't read %s\n", path);
         exit(1);
     }
-    fclose(f);
+    gzclose(f);
 }
 
 static void* sym(const char* syms, const char* name) {
